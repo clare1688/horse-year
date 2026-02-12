@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <title>馬年祈福 3D - 史詩交互版</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.9.1/gsap.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js"></script>
+    <style>
+        body { margin: 0; overflow: hidden; background: #000; font-family: "Noto Serif TC", serif; }
+        #container { width: 100vw; height: 100vh; }
+        
+        /* 右側 25% 毛玻璃工具欄 */
+        #toolbar {
+            position: absolute; right: 20px; top: 20px; bottom: 20px; width: 22%;
+            background: rgba(255, 255, 255, 0.1);
+            backdrop-filter: blur(15px);
+            border-radius: 15px; border: 1px solid rgba(255, 255, 255, 0.2);
+            padding: 20px; color: white; display: flex; flex-direction: column; gap: 20px;
+            z-index: 10;
+        }
+        .control-group { display: flex; flex-direction: column; gap: 10px; }
+        button { 
+            padding: 10px; cursor: pointer; background: #8B0000; border: none; 
+            color: white; border-radius: 5px; transition: 0.3s;
+        }
+        button:hover { background: #ff4d4d; }
+    </style>
+</head>
+<body>
+
+<div id="container"></div>
+
+<div id="toolbar">
+    <h2 style="text-align:center; color:#ffd700;">馬年祈福</h2>
+    <div class="control-group">
+        <label>祝福語設定</label>
+        <input type="text" id="wishInput" value="馬到成功 福滿人間">
+    </div>
+    <div class="control-group">
+        <label>奔跑速度</label>
+        <input type="range" id="speedRange" min="0.5" max="3" step="0.1" value="1">
+    </div>
+    <button onclick="drawFortune()">🧧 抽取靈籤</button>
+    <button id="recordBtn" onclick="toggleRecording()">⏺ 開始錄製影片</button>
+</div>
+
+<script id="vertexShader" type="x-shader/x-vertex">
+    uniform float uTime;
+    uniform float uMorph;
+    attribute vec3 aBarycentric;
+    varying vec3 vColor;
+
+    void main() {
+        // 基礎骨骼模擬（簡化版示意，實際應配合 Skinning）
+        vec3 pos = position;
+        
+        // 加入重心偏移與隨機擴散
+        pos += aBarycentric * sin(uTime * 2.0) * uMorph;
+        
+        vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
+        gl_PointSize = 2.0 * (300.0 / -mvPosition.z);
+        gl_Position = projectionMatrix * mvPosition;
+        vColor = vec3(1.0, 0.8, 0.4); 
+    }
+</script>
+
+<script id="fragmentShader" type="x-shader/x-fragment">
+    varying vec3 vColor;
+    void main() {
+        if (length(gl_PointCoord - vec2(0.5)) > 0.5) discard;
+        gl_FragColor = vec4(vColor, 1.0);
+    }
+</script>
+
+<script>
+/**
+ * 自我檢視與校準模組
+ */
+let scene, camera, renderer, horseParticles, mixer, clock, recorder, chunks = [];
+let isRecording = false;
+
+init();
+
+function init() {
+    // 1. 初始化場景
+    scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x000510); // 初始深海藍
+    
+    camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 1000);
+    camera.position.set(0, 2, 20);
+    
+    // 設置 75% 舞台偏移
+    camera.setViewOffset(window.innerWidth, window.innerHeight, window.innerWidth * -0.1, 0, window.innerWidth, window.innerHeight);
+
+    renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    document.getElementById('container').appendChild(renderer.domElement);
+
+    clock = new THREE.Clock();
+
+    // 2. 加載模型與粒子化 (此處模擬 20,000 粒子)
+    const geometry = new THREE.BufferGeometry();
+    const count = 20000;
+    const positions = new Float32Array(count * 3);
+    const barycentrics = new Float32Array(count * 3);
+    
+    for(let i=0; i<count*3; i++) {
+        positions[i] = (Math.random() - 0.5) * 10;
+        barycentrics[i] = Math.random();
+    }
+    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geometry.setAttribute('aBarycentric', new THREE.BufferAttribute(barycentrics, 3));
+
+    const material = new THREE.ShaderMaterial({
+        uniforms: { uTime: { value: 0 }, uMorph: { value: 1.0 } },
+        vertexShader: document.getElementById('vertexShader').textContent,
+        fragmentShader: document.getElementById('fragmentShader').textContent,
+        transparent: true
+    });
+
+    horseParticles = new THREE.Points(geometry, material);
+    scene.add(horseParticles);
+
+    // 3. 雪花系統
+    const snowGeo = new THREE.BufferGeometry();
+    const snowPos = new Float32Array(3000 * 3);
+    for(let i=0; i<9000; i++) snowPos[i] = (Math.random() - 0.5) * 50;
+    snowGeo.setAttribute('position', new THREE.BufferAttribute(snowPos, 3));
+    const snowMat = new THREE.PointsMaterial({ color: 0xffffff, size: 0.1 });
+    const snow = new THREE.Points(snowGeo, snowMat);
+    scene.add(snow);
+
+    // 4. 開場動畫
+    gsap.to(scene.background, { r: 0.54, g: 0, b: 0, duration: 5, ease: "power2.inOut" });
+    gsap.to(camera.position, { z: 8, duration: 5, ease: "expo.inOut" });
+
+    animate();
+}
+
+function animate() {
+    requestAnimationFrame(animate);
+    const delta = clock.getDelta();
+    horseParticles.material.uniforms.uTime.value = clock.elapsedTime;
+    
+    // 雪花飄落邏輯
+    scene.children.forEach(child => {
+        if(child instanceof THREE.Points && child !== horseParticles) {
+            child.position.y -= 0.05;
+            if(child.position.y < -10) child.position.y = 20;
+        }
+    });
+
+    renderer.render(scene, camera);
+}
+
+// 5. 3D 靈籤生成 (完美版：確保錄影可見)
+function drawFortune() {
+    const text = document.getElementById('wishInput').value;
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    canvas.width = 512; canvas.height = 1024;
+
+    // 繪製復古紙張
+    ctx.fillStyle = '#f2e6d0';
+    ctx.fillRect(0, 0, 512, 1024);
+    ctx.strokeStyle = '#5a3e2b';
+    ctx.lineWidth = 30;
+    ctx.strokeRect(40, 40, 432, 944);
+
+    // 豎排文字
+    ctx.fillStyle = '#222';
+    ctx.font = 'bold 60px serif';
+    const lines = text.split(' ');
+    lines.forEach((line, x) => {
+        line.split('').forEach((char, y) => {
+            ctx.fillText(char, 350 - x * 100, 150 + y * 80);
+        });
+    });
+
+    const tex = new THREE.CanvasTexture(canvas);
+    const card = new THREE.Mesh(
+        new THREE.PlaneGeometry(2, 4),
+        new THREE.MeshBasicMaterial({ map: tex, transparent: true })
+    );
+    card.position.set(2, 0, 2);
+    card.scale.set(0,0,0);
+    scene.add(card);
+    gsap.to(card.scale, { x:1, y:1, z:1, duration: 1, ease: "back.out" });
+}
+
+// 6. 錄製邏輯
+function toggleRecording() {
+    const btn = document.getElementById('recordBtn');
+    if (!isRecording) {
+        chunks = [];
+        const stream = renderer.domElement.captureStream(60);
+        recorder = new MediaRecorder(stream, { mimeType: 'video/webm;codecs=vp9' });
+        recorder.ondataavailable = e => chunks.push(e.data);
+        recorder.onstop = exportVideo;
+        recorder.start();
+        btn.innerText = "🛑 停止並下載";
+        isRecording = true;
+    } else {
+        recorder.stop();
+        btn.innerText = "⏺ 開始錄製影片";
+        isRecording = false;
+    }
+}
+
+function exportVideo() {
+    const blob = new Blob(chunks, { type: 'video/webm' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = '馬年祈福_2026.webm'; a.click();
+}
+
+window.addEventListener('resize', () => {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+});
+</script>
+</body>
+</html>
